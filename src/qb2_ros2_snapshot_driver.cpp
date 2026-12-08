@@ -1,5 +1,7 @@
 #include "qb2_ros2_snapshot_driver.h"
 
+#include "utility/qb2_connection_utils.h"
+
 #include <google/protobuf/timestamp.pb.h>
 #include <rclcpp/exceptions.hpp>
 
@@ -61,33 +63,21 @@ Qb2SnapshotDriver::Qb2SnapshotDriver(rclcpp::NodeOptions options)
     rclcpp::shutdown();
   }
 
-  const std::vector<size_t> fqdn_parameter_sizes{fqdns.size(), fqdn_serial_numbers.size(), fqdn_application_keys.size(),
-                                                 fqdn_frame_ids.size(), fqdn_point_cloud_topics.size()};
-  if (!std::equal(fqdn_parameter_sizes.begin(), fqdn_parameter_sizes.end(), fqdn_parameter_sizes.begin())) {
-    RCLCPP_FATAL_STREAM(node_->get_logger(), "Sizes of parameters don't match: fqdns: "
-                                                 << fqdns.size() << ", fqdn_frame_ids: " << fqdn_frame_ids.size()
-                                                 << ", fqdn_point_cloud_topics: " << fqdn_point_cloud_topics.size());
-    rclcpp::shutdown();
-  }
-
-  const std::vector<size_t> socket_parameter_sizes{system_unix_sockets.size(), core_processing_unix_sockets.size(),
-                                                   unix_socket_frame_ids.size(), unix_socket_point_cloud_topics.size()};
-  if (!std::equal(socket_parameter_sizes.begin(), socket_parameter_sizes.end(), socket_parameter_sizes.begin())) {
-    RCLCPP_FATAL_STREAM(node_->get_logger(),
-                        "Sizes of parameters don't match: system_unix_sockets: "
-                            << system_unix_sockets.size()
-                            << ", core_processing_unix_sockets: " << core_processing_unix_sockets.size()
-                            << ", unix_socket_frame_ids: " << unix_socket_frame_ids.size()
-                            << ", unix_socket_point_cloud_topics: " << unix_socket_point_cloud_topics.size());
-    rclcpp::shutdown();
-  }
+  qb2::validateParameterListSizes({{"fqdns", fqdns.size()},
+                                   {"fqdn_serial_numbers", fqdn_serial_numbers.size(), true},
+                                   {"fqdn_application_keys", fqdn_application_keys.size(), true},
+                                   {"fqdn_frame_ids", fqdn_frame_ids.size()},
+                                   {"fqdn_point_cloud_topics", fqdn_point_cloud_topics.size()}},
+                                  node_->get_logger());
+  qb2::validateParameterListSizes({{"system_unix_sockets", system_unix_sockets.size()},
+                                   {"core_processing_unix_sockets", core_processing_unix_sockets.size()},
+                                   {"unix_socket_frame_ids", unix_socket_frame_ids.size()},
+                                   {"unix_socket_point_cloud_topics", unix_socket_point_cloud_topics.size()}},
+                                  node_->get_logger());
 
   /// set the name of the driver as the hardwareID of the updater
   diagnostic_updater_.setHardwareID("Blickfeld Qb2 Snapshot Driver");
   diagnostic_updater_.add(heartbeat_);
-  stamp_status_ = std::make_shared<diagnostic_updater::TimeStampStatus>(diagnostic_updater::TimeStampStatusParam(),
-                                                                        "Read frame time");
-  diagnostic_updater_.add(*stamp_status_);
 
   setupQb2Fqdns(fqdns, fqdn_serial_numbers, fqdn_application_keys, fqdn_frame_ids, fqdn_point_cloud_topics,
                 snapshot_frame_rate, intensity, point_id);
@@ -126,13 +116,20 @@ void Qb2SnapshotDriver::setupQb2Fqdns(const std::vector<std::string>& fqdns,
                                       const std::vector<std::string>& frame_ids,
                                       const std::vector<std::string>& point_cloud_topics, float snapshot_frame_rate,
                                       bool intensity, bool point_id) {
+  std::vector<Host> hosts;
   for (size_t qb2_idx = 0; qb2_idx < fqdns.size(); ++qb2_idx) {
     Host host;
     host.connection_type = ConnectionType::FQDN;
     host.fqdn = fqdns[qb2_idx];
-    host.serial_number = fqdn_serial_numbers[qb2_idx];
-    host.application_key = fqdn_application_keys[qb2_idx];
-    Qb2Info qb2_info{host, PointCloudInfo{frame_ids[qb2_idx], point_cloud_topics[qb2_idx], intensity, point_id},
+    host.serial_number = fqdn_serial_numbers.empty() ? "" : fqdn_serial_numbers[qb2_idx];
+    host.application_key = fqdn_application_keys.empty() ? "" : fqdn_application_keys[qb2_idx];
+    qb2::validateAuthenticationParameters(host, node_->get_logger());
+    hosts.push_back(host);
+  }
+
+  for (size_t qb2_idx = 0; qb2_idx < hosts.size(); ++qb2_idx) {
+    Qb2Info qb2_info{hosts[qb2_idx],
+                     PointCloudInfo{frame_ids[qb2_idx], point_cloud_topics[qb2_idx], intensity, point_id},
                      Snapshot{snapshot_mode_, snapshot_frame_rate}};
 
     auto point_cloud_reader = std::make_unique<qb2::PointCloudGetter>(node_, qb2_info);
@@ -176,7 +173,6 @@ void Qb2SnapshotDriver::snapshot() {
   RCLCPP_DEBUG_STREAM(node_->get_logger(), "Snapshot a frame from all Qb2s.");
 
   /// read all frames
-  rclcpp::Time read_frame_ts = node_->now();
   std::vector<Qb2Frame> frames;
   for (auto& qb2 : qb2s_) {
     std::optional<Qb2Frame> frame;
@@ -194,7 +190,6 @@ void Qb2SnapshotDriver::snapshot() {
     }
     frames.emplace_back(std::move(frame.value()));
   }
-  stamp_status_->tick(read_frame_ts);
 
   /// get one common timestamp to all frames
   rclcpp::Time snapshots_timestamp;

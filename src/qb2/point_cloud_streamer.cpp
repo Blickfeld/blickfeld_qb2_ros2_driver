@@ -54,14 +54,15 @@ std::pair<CommunicationState, std::optional<Qb2Frame>> PointCloudStreamer::tryRe
 
       if (point_cloud_stream_ != nullptr) {
         const grpc::Status status = point_cloud_stream_->Finish();
-        RCLCPP_WARN_STREAM(node_->get_logger(), "Failed to read a point cloud from Qb2 stream: "
-                                                    << qb2_.hostName() << " , due to grpc status: "
-                                                    << status.error_code() << " - " << status.error_message() << "!");
-        if (didAuthenticationFail(status) == true) {
-          return std::make_pair(CommunicationState::FAIL_AUTHENTICATION, std::nullopt);
+        if (point_cloud_context_.isStopped() == true) {
+          RCLCPP_DEBUG_STREAM(node_->get_logger(), "Stopped the point cloud stream of Qb2: " << qb2_.hostName() << ".");
         } else {
-          return std::make_pair(CommunicationState::FAIL_READ, std::nullopt);
+          RCLCPP_WARN_STREAM(node_->get_logger(),
+                             "Failed to read a point cloud from Qb2 stream: "
+                                 << qb2_.hostName() << " , due to grpc status: " << status.error_code() << " - "
+                                 << status.error_message() << "!" << applicationKeyHint(status, qb2_));
         }
+        return std::make_pair(toFailureState(status), std::nullopt);
       } else {
         return std::make_pair(CommunicationState::FAIL_READ, std::nullopt);
       }
@@ -80,11 +81,13 @@ CommunicationState PointCloudStreamer::openPointCloudStream() {
     return CommunicationState::FAIL_NO_CONNECTION;
   }
 
-  /// renew stream context
-  point_cloud_context_ = std::make_unique<grpc::ClientContext>();
+  grpc::ClientContext* context = point_cloud_context_.renew();
+  if (context == nullptr) {
+    return CommunicationState::FAIL_READ;
+  }
   try {
     auto point_cloud_stub = core_processing::services::PointCloud::NewStub(qb2_channel_);
-    point_cloud_stream_ = point_cloud_stub->Stream(point_cloud_context_.get(), Qb2PointCloudStreamRequest());
+    point_cloud_stream_ = point_cloud_stub->Stream(context, Qb2PointCloudStreamRequest());
 
     RCLCPP_INFO_STREAM(node_->get_logger(), "Opened a point cloud stream to Qb2: " << qb2_.hostName() << ".");
     return CommunicationState::SUCCESS_OPEN_STREAM;
@@ -101,8 +104,8 @@ bool PointCloudStreamer::isStreamingPointCloud() const { return point_cloud_stre
 
 void PointCloudStreamer::disconnect() {
   qb2::disconnect(qb2_channel_, qb2_, node_->get_logger());
-  point_cloud_context_ = nullptr;
   point_cloud_stream_ = nullptr;
+  point_cloud_context_.reset();
 }
 
 }  // namespace qb2

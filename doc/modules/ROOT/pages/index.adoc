@@ -17,12 +17,35 @@ Two nodes are available:
 
 The Blickfeld Qb2 ROS2 driver supports all variants of Blickfeld Qb2 devices.
 
-== Supported ROS2 Distributions
+== Compatibility
 
-The Blickfeld Qb2 ROS2 driver supports the following ROS2 distributions:
+The driver is built with the gRPC and Protobuf packages of the Ubuntu release of each ROS2 distribution.
 
-* Foxy Fitzroy
-* Humble Hawksbill
+|===
+| Driver | ROS2 distribution | Ubuntu | gRPC | Protobuf
+
+.3+| v2.2.0 and later
+| Humble Hawksbill (until May 2027) | 22.04 | 1.30.2 | 3.12.4
+| Jazzy Jalisco | 24.04 | 1.51.1 | 3.21.12
+| Lyrical Luth | 26.04 | 1.51.1 | 3.21.12
+
+.2+| v2.1.0
+| Foxy Fitzroy | 20.04 | 1.16.1 | 3.6.1
+| Humble Hawksbill | 22.04 | 1.30.2 | 3.12.4
+|===
+
+|===
+| Qb2 firmware | Driver v2.2.0 and later
+
+| v3.1.8 and later
+| Supported, tested with v3.2.9.
+
+| v3.0.0 to v3.1.7
+| Not recommended: these versions close the connection of clients built with gRPC 1.30 (Humble) after 60 s. Update the firmware to v3.1.8 or later.
+
+| v2.x
+| The point cloud and scan pattern services are unchanged since v2.14, not tested on a device with this driver version.
+|===
 
 == Initial result
 
@@ -33,19 +56,10 @@ image::driver_result_1.png[]
 
 Before proceeding, make sure to install the following dependencies on your system:
 
-* ROS2:
-    ** https://docs.ros.org/en/foxy/Installation/Ubuntu-Install-Debians.html[ROS Foxy Installation]: Compatible with Ubuntu 20.04
-    ** https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debians.html[ROS Humble Installation]: Compatible with Ubuntu 22.04 
-* https://index.ros.org/p/diagnostic_updater/[Diagnostic Updater]: Use debian package on Ubuntu 20.04 and greater
+* ROS2, see https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html[ROS2 Installation] of your distribution
 * https://colcon.readthedocs.io/en/released/user/installation.html[Colcon]: Required for building the ROS workspace
-* https://protobuf.dev/[Protobuf]: >= v3.6.1, use debian package on Ubuntu 20.04 and greater
-* https://grpc.io/[gRPC]: >= v1.16.1, use debian package on Ubuntu 20.04 and greater
-+
-[source,bash,indent=1]
-----
-sudo apt update
-sudo apt install ros-${ROS_DISTRO}-diagnostic-updater libgrpc++-dev protobuf-compiler-grpc libprotobuf-dev
-----
+* https://wiki.ros.org/rosdep[rosdep]: Installs the remaining dependencies, among them the Ubuntu packages of https://grpc.io/[gRPC] and https://protobuf.dev/[Protobuf]
+* Internet access to GitHub during the build: the driver fetches the https://github.com/Blickfeld/blickfeld-qb2[Qb2 client files] (`v3.2.9`) and generates the gRPC code from them
 
 == Build
 
@@ -68,6 +82,14 @@ Replace ${colcon_workspace} with your custom directory path.
 
 . Move or clone the blickfeld_qb2_ros2_driver package into the `{colcon_workspace}/src` directory
 
+. Install the dependencies:
++
+[source,bash,indent=1]
+----
+cd ${colcon_workspace}
+rosdep install --from-paths src --ignore-src -y
+----
+
 . Build your workspace:
 +
 [source,bash,indent=1]
@@ -77,6 +99,19 @@ colcon build --symlink-install --cmake-clean-first --packages-up-to blickfeld_qb
 ----
 
 IMPORTANT: Make sure to replace ${colcon_workspace} with your actual workspace path and follow these steps to successfully build the package.
+
+To build against another version of the Qb2 client files, pass its tag with `--cmake-args -DBLICKFELD_QB2_GIT_TAG=<tag>`. Without access to GitHub, point the build to a local copy of the client files with `--cmake-args -DFETCHCONTENT_SOURCE_DIR_BLICKFELD-QB2=<path>`.
+
+== Authentication
+
+If user management is activated on the Qb2, the point cloud is only available to authenticated clients. The driver then needs:
+
+* an application key, created on the *Account* page of the Qb2 web interface. A read-only key is enough for the driver;
+* the serial number printed on the device label. The driver uses it to verify that it is connected to that Qb2 before it sends the key.
+
+Pass both as the `application_key` and `serial_number` parameters, or as launch arguments. The driver does not start with an application key but no serial number.
+
+If user management is not activated, leave both empty.
 
 == Run
 
@@ -109,8 +144,10 @@ ros2 component standalone blickfeld_qb2_ros2_driver blickfeld::ros_interop::Qb2D
 +
 [source,bash,indent=1]
 ----
-ros2 launch blickfeld_qb2_ros2_driver blickfeld_qb2_ros2_driver.launch.py
+ros2 launch blickfeld_qb2_ros2_driver blickfeld_qb2_ros2_driver.launch.py fqdn:=qb2 serial_number:=XXXXXXXXX application_key:=YYYYYYYYYYYY
 ----
++
+The launch file takes all parameters of the live driver as launch arguments, see `ros2 launch blickfeld_qb2_ros2_driver blickfeld_qb2_ros2_driver.launch.py --show-args`. Its defaults differ from the parameter defaults below: `point_cloud_topic` is `/bf/points_raw`, and `publish_intensity` and `publish_point_id` are `true`.
 
 === Snapshot driver
 
@@ -150,32 +187,40 @@ IMPORTANT: The user is required to provide a valid address for connection, as no
 | `` 
 | Fully qualified domain name: IP-address or host name of the Qb2 device which is to publish its point cloud.
 
+| *serial_number*
+| ``
+| The serial number of the Qb2, required with an application key. See <<_authentication>>.
+
+| *application_key*
+| ``
+| The application key, required if user management is activated on the Qb2. See <<_authentication>>.
+
 | *frame_id*
 | `lidar` 
 | The name of the TF frame (coordinate system) which is to be added to the point cloud message. 
 
 | *point_cloud_topic*
-| `/bf/points_raw` 
+| `~/point_cloud_out` 
 | The topic for publishing the point cloud.
 
 | *use_measurement_timestamp*
 | `false` 
-| Select either the device timestamp or the ROS timestamp. By default, the setting is "false," which corresponds to the ROS timestamp. 
+| Select either the device timestamp or the ROS timestamp. By default, the setting is "false," which corresponds to the ROS timestamp. The device timestamp is only meaningful if the clock of the Qb2 is synchronized, for example with NTP or PTP.
 
 | *publish_intensity*
-| `true` 
-| Select to publish the `intensity` (photon_count) of each point in addition to the x, y, and z as UINT32 value or not. By default, the setting is "true", which corresponds to publishing the intensity value.
+| `false` 
+| Select to publish the `intensity` (photon_count) of each point in addition to the x, y, and z as UINT32 value or not.
 
 | *publish_point_id*
-| `true` 
-| Select to publish the `point_id` (direction_id) of each measurement in addition to the x, y, and z as UINT32 value or not. By default, the setting is "true", which corresponds to publishing the point_id.  
+| `false` 
+| Select to publish the `point_id` (direction_id) of each measurement in addition to the x, y, and z as UINT32 value or not.
 |===
 
 === Snapshot driver
 
 IMPORTANT: To establish a connection to the device in snapshot mode, the user must provide at least one valid 'fqdn', 'frame_id' and 'point_cloud_topic'. No default value are available for these parameters.
 
-IMPORTANT: The entry list for 'fqdns', 'fqdn_frame_ids' and 'fqdn_point_cloud_topics' should be the same size otherwise the driver will not start.
+IMPORTANT: The lists 'fqdns', 'fqdn_frame_ids' and 'fqdn_point_cloud_topics' need one entry per Qb2, and so do 'fqdn_serial_numbers' and 'fqdn_application_keys' unless they are left empty; otherwise the driver does not start. The same applies to the four unix socket lists.
 
 
 |===
@@ -184,6 +229,14 @@ IMPORTANT: The entry list for 'fqdns', 'fqdn_frame_ids' and 'fqdn_point_cloud_to
 | *fqdns*
 | `[]`
 | Fully qualified domain name: IP-address or host name of the Qb2 device which is to publish its point cloud.
+
+| *fqdn_serial_numbers*
+| `[]`
+| The serial numbers of the Qb2s, an empty entry for a Qb2 without an application key. See <<_authentication>>.
+
+| *fqdn_application_keys*
+| `[]`
+| The application keys of the Qb2s, an empty entry for a Qb2 without user management. See <<_authentication>>.
 
 | *fqdn_frame_ids*
 | `[]` 
@@ -202,12 +255,12 @@ IMPORTANT: The entry list for 'fqdns', 'fqdn_frame_ids' and 'fqdn_point_cloud_to
 | Select either the device timestamp or the ROS timestamp. By default, the setting is "false," which corresponds to the ROS timestamp.
 
 | *publish_intensity*
-| `true` 
-| Select to publish the `intensity` (photon_count) of each point in addition to the x, y, and z as UINT32 value or not. By default, the setting is "true", which corresponds to publishing the intensity value.
+| `false` 
+| Select to publish the `intensity` (photon_count) of each point in addition to the x, y, and z as UINT32 value or not.
 
 | *publish_point_id*
-| `true` 
-| Select to publish the `point_id` (direction_id) of each measurement in addition to the x, y, and z as UINT32 value or not. By default, the setting is "true", which corresponds to publishing the point_id. 
+| `false` 
+| Select to publish the `point_id` (direction_id) of each measurement in addition to the x, y, and z as UINT32 value or not.
 
 | *max_retries*
 | `3` 
@@ -255,7 +308,7 @@ ros2 service call /trigger_snapshot std_srvs/srv/Trigger
 | The horizontal angle between two measurements on a scanline of Qb2 based on the set scan pattern.
 
 | *scan_pattern_frame_rate*
-| The frame rate of Qb2 based on the set scan pattern.
+| The frame rate of Qb2 based on the set scan pattern. Missing while the driver has not received the scan pattern, for example while the Qb2 refuses the scan pattern watch. The point cloud is not affected.
 
 | *total_frames_published*
 | The total number of published point cloud frames by the driver since the start.
@@ -266,6 +319,17 @@ ros2 service call /trigger_snapshot std_srvs/srv/Trigger
 | *total_reboots*
 | The total number of reboots of Qb2 since the start of the driver.
 |===
+
+== Troubleshooting
+
+`This file was generated by a newer version of protoc`::
+The `protoc` found first on the `PATH` (for example from conda or `/usr/local`) is newer than the Protobuf headers of the system. Remove it from the `PATH`, or pass `--cmake-args -DProtobuf_PROTOC_EXECUTABLE=/usr/bin/protoc`.
+
+`Failed to read a point cloud ... PERMISSION_DENIED`::
+User management is activated on the Qb2. Set an application key and the serial number, see <<_authentication>>.
+
+`... refused the scan pattern watch ...`::
+The Qb2 does not offer the scan pattern, for example while it is in a recovery state. The point cloud keeps streaming; the driver retries the watch every 60 s and logs when it succeeds.
 
 == License
 

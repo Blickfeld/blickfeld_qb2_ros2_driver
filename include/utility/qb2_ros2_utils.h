@@ -81,5 +81,23 @@ std::string toString(CommunicationState state);
  */
 bool didAuthenticationFail(const grpc::Status& status);
 
+/**
+ * @brief Map the status of a failed gRPC call to the communication state
+ *
+ * @param status the status of the failed call
+ * @return FAIL_AUTHENTICATION, FAIL_REFUSED if the device refuses the call to this client or does not offer it, or
+ * FAIL_READ if a new connection might succeed
+ */
+CommunicationState toFailureState(const grpc::Status& status);
+
+/**
+ * @brief Hint to set an application key, for a call the device denied to an anonymous client
+ *
+ * @param status the status of the failed call
+ * @param qb2 the Qb2 the call was sent to
+ * @return the hint, prefixed with a space, or an empty string
+ */
+std::string applicationKeyHint(const grpc::Status& status, const Qb2Info& qb2);
+
 }  // namespace ros_interop
 }  // namespace blickfeld

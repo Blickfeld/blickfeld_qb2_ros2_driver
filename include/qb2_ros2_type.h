@@ -9,7 +9,8 @@
 #include <blickfeld/core_processing/services/point_cloud.grpc.pb.h>
 #include <blickfeld/system/services/scan_pattern.grpc.pb.h>
 
-#include <grpc++/create_channel.h>
+#include <grpcpp/create_channel.h>
+
 #include <memory>
 #include <string>
 
@@ -89,6 +90,8 @@ enum class CommunicationState {
   FAIL_NO_CONNECTION,
   FAIL_EXCEPTION,
   FAIL_AUTHENTICATION,
+  /// The device answered but refused the call, e.g. missing rights or a service that is not available
+  FAIL_REFUSED,
   DISCONNECTED
 };
 

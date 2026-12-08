@@ -119,7 +119,6 @@ class Qb2SnapshotDriver {
   /// The Diagnostic Updater object to output device driver state
   diagnostic_updater::Updater diagnostic_updater_;
   diagnostic_updater::Heartbeat heartbeat_;
-  std::shared_ptr<diagnostic_updater::TimeStampStatus> stamp_status_;
 };
 
 }  // namespace ros_interop

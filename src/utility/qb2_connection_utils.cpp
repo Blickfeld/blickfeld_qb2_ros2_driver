@@ -2,6 +2,8 @@
 
 #include <blickfeld/hardware/client.h>
 
+#include <algorithm>
+
 namespace blickfeld {
 namespace ros_interop {
 namespace qb2 {
@@ -24,6 +26,67 @@ std::shared_ptr<grpc::Channel> connectToUnixSocket(const std::string& unix_socke
     throw std::runtime_error("Connection to Qb2 device '" + unix_socket_target + "' failed. Network failure.");
   }
   return channel;
+}
+
+void validateAuthenticationParameters(const Host& host, const rclcpp::Logger& logger) {
+  if (host.connection_type == ConnectionType::FQDN && host.application_key.empty() == false &&
+      host.serial_number.empty() == true) {
+    const std::string message = "The Qb2: " + host.fqdn +
+                                " has an application key but no serial number. Set the serial number printed on "
+                                "the device label, it is needed to verify the device before the key is sent.";
+    RCLCPP_FATAL_STREAM(logger, message);
+    throw std::invalid_argument(message);
+  }
+}
+
+void validateParameterListSizes(const std::vector<ParameterList>& lists, const rclcpp::Logger& logger) {
+  const size_t qb2_count = lists.front().size;
+  const bool sizes_match = std::all_of(lists.begin(), lists.end(), [qb2_count](const ParameterList& list) {
+    return list.size == qb2_count || (list.may_be_empty == true && list.size == 0);
+  });
+  if (sizes_match == true) {
+    return;
+  }
+  std::string message = "Sizes of parameters don't match:";
+  for (const auto& list : lists) {
+    message += " " + list.name + ": " + std::to_string(list.size) + (&list == &lists.back() ? "" : ",");
+  }
+  RCLCPP_FATAL_STREAM(logger, message);
+  throw std::invalid_argument(message);
+}
+
+grpc::ClientContext* CancellableContext::renew() {
+  std::lock_guard<std::mutex> guard(mutex_);
+  if (stopped_ == true) {
+    return nullptr;
+  }
+  context_ = std::make_unique<grpc::ClientContext>();
+  return context_.get();
+}
+
+void CancellableContext::reset() {
+  std::lock_guard<std::mutex> guard(mutex_);
+  context_ = nullptr;
+}
+
+void CancellableContext::cancel() {
+  std::lock_guard<std::mutex> guard(mutex_);
+  if (context_ != nullptr) {
+    context_->TryCancel();
+  }
+}
+
+void CancellableContext::stop() {
+  std::lock_guard<std::mutex> guard(mutex_);
+  stopped_ = true;
+  if (context_ != nullptr) {
+    context_->TryCancel();
+  }
+}
+
+bool CancellableContext::isStopped() {
+  std::lock_guard<std::mutex> guard(mutex_);
+  return stopped_;
 }
 
 Qb2ChannelPtr connect(const Qb2Info& qb2, const ConnectionTarget& connection_target, const rclcpp::Logger& logger) {
@@ -76,6 +139,7 @@ bool hasQb2CommunicationFailed(CommunicationState communication_state) {
     case CommunicationState::FAIL_NO_CONNECTION:
     case CommunicationState::FAIL_EXCEPTION:
     case CommunicationState::FAIL_AUTHENTICATION:
+    case CommunicationState::FAIL_REFUSED:
       failure = true;
       break;
     default:

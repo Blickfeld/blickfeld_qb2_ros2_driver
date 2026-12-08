@@ -7,6 +7,7 @@
 
 #include "qb2_driver_status.h"
 #include "qb2_ros2_type.h"
+#include "utility/qb2_connection_utils.h"
 
 #include <rclcpp/rclcpp.hpp>
 
@@ -29,13 +30,18 @@ class ScanPatternWatcher {
    * new scan pattern object
    */
   std::pair<CommunicationState, std::optional<Qb2ScanPattern>> watchScanPattern();
-  
+
   /**
    * @brief Try to cancel the running watch stream
    *
    */
   void cancel();
 
+  /**
+   * @brief Cancel the running watch stream and open no new one
+   *
+   */
+  void stop();
 
  private:
   /**
@@ -54,8 +60,20 @@ class ScanPatternWatcher {
    * CommunicationState::SUCCESS_OPEN_STREAM
    */
   CommunicationState openScanPatternWatch();
-  
-    /**
+
+  /**
+   * @brief Logs a refused watch, as a warning the first time and at debug level until the watch succeeds again
+   *
+   * @param status the status the device refused the watch with
+   */
+  void logRefusedWatch(const grpc::Status& status);
+
+  /**
+   * @brief Closes the watch stream and keeps the connection to the device
+   */
+  void closeWatch();
+
+  /**
    * @brief disconnects from the server and cleans up all internal connection state
    */
   void disconnect();
@@ -77,10 +95,13 @@ class ScanPatternWatcher {
   std::shared_ptr<grpc::Channel> qb2_channel_;
 
   /// The gRPC client context for Qb2 streams
-  std::unique_ptr<grpc::ClientContext> scan_pattern_watch_context_ = nullptr;
+  CancellableContext scan_pattern_watch_context_;
 
   /// Unique pointers for Qb2 streams
   std::unique_ptr<grpc::ClientReader<Qb2ScanPatternWatchResponse>> scan_pattern_watch_ = nullptr;
+
+  /// The device refused the last watch, until a watch succeeds again
+  bool watch_refused_ = false;
 };
 }  // namespace qb2
 }  // namespace ros_interop

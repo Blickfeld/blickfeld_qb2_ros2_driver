@@ -12,7 +12,7 @@
 #include "qb2_driver_status.h"
 #include "qb2_ros2_type.h"
 
-#include <grpc++/client_context.h>
+#include <grpcpp/client_context.h>
 #include <boost/asio.hpp>
 #include <diagnostic_updater/diagnostic_updater.hpp>
 #include <diagnostic_updater/publisher.hpp>
@@ -23,9 +23,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 namespace blickfeld {
 namespace ros_interop {
@@ -78,15 +80,56 @@ class Qb2LidarRos {
    */
   void shutdownThreads();
 
- private:
   /**
-   * @brief Disconnect all connections to Qb2
-   *
+   * @brief Whether the threads run, until shutdownThreads
    */
-  void disconnect();
+  bool isRunning() const;
 
   /**
-   * @brief Check the connection to Qb2 if the last received frame is too old, cancel streams and disconnect from Qb2
+   * @brief The frequency range the point cloud is expected in: the frame rate, or any frequency while it is unknown
+   *
+   * @param[in] frame_rate the frame rate, zero or less if it is unknown
+   * @return the minimum and maximum frequency
+   */
+  static std::pair<double, double> expectedFrequencyRange(float frame_rate);
+
+  /// The checks the diagnostics run on the published point clouds
+  struct PointCloudChecks {
+    bool frequency = false;
+    bool timestamp = false;
+  };
+
+  /**
+   * @brief The checks for the mode: live point clouds get both, snapshots at a frame rate only the frequency and
+   * snapshots on request none, as they arrive at no expected time
+   *
+   * @param[in] snapshot the snapshot mode of the Qb2
+   * @return the checks to run
+   */
+  static PointCloudChecks pointCloudChecks(const Snapshot& snapshot);
+
+ private:
+  /**
+   * @brief Set the frame rate the diagnostics expect the point cloud in, from any thread
+   *
+   * @param[in] frame_rate the frame rate, zero or less if it is unknown
+   */
+  void expectFrameRate(float frame_rate);
+
+  /**
+   * @brief Set the frequency range of the point cloud check to the expected frame rate, in the diagnostics thread
+   */
+  void applyExpectedFrameRate();
+
+  /**
+   * @brief Cancel the point cloud stream of Qb2, it is reopened on the next read
+   *
+   */
+  void disconnectPointCloud();
+
+  /**
+   * @brief Check the connection to Qb2 if the last received frame is too old, cancel the point cloud stream and the
+   * scan pattern watch
    *
    */
   void checkForHangingStreams();
@@ -100,14 +143,9 @@ class Qb2LidarRos {
   /**
    * @brief Sleep in case the threads are running with a conditional variable that could interrupt the sleep
    *
+   * @param[in] duration the time to sleep
    */
-  void interruptableSleep();
-
-  /**
-   * @brief Disconnect from device and sleep if there is a failure in communication with Qb2
-   *
-   */
-  void onCommunicationFailure();
+  void interruptableSleep(std::chrono::seconds duration);
 
   rclcpp::Node::SharedPtr node_;
 
@@ -121,8 +159,11 @@ class Qb2LidarRos {
   std::unique_ptr<qb2::ScanPatternWatcher> scan_pattern_watcher_;
 
   /// ROS publisher for point cloud
-  std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> point_cloud_publisher_raw_;
-  std::shared_ptr<diagnostic_updater::DiagnosedPublisher<sensor_msgs::msg::PointCloud2>> point_cloud_publisher_;
+  std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> point_cloud_publisher_;
+  /// Diagnostics of the published point clouds, each is nullptr if the mode does not check it
+  std::unique_ptr<diagnostic_updater::FrequencyStatus> point_cloud_frequency_status_;
+  std::unique_ptr<diagnostic_updater::TimeStampStatus> point_cloud_timestamp_status_;
+  std::unique_ptr<diagnostic_updater::CompositeDiagnosticTask> point_cloud_status_;
 
   /// Threads used to watch the scan pattern and connection to Qb2
   boost::asio::thread_pool worker_thread_pool_{2};
@@ -131,8 +172,13 @@ class Qb2LidarRos {
   std::mutex is_running_mutex_;
   std::condition_variable is_running_condition_variable_;
 
+  /// Retry interval for a scan pattern watch the device refused
+  const std::chrono::seconds refused_watch_retry_interval_{60};
+
   /// Parameters for frequency monitor
-  double frequency_ = 1.0;
+  std::atomic<float> expected_frame_rate_{0.f};
+  double min_frequency_ = 0.0;
+  double max_frequency_ = std::numeric_limits<double>::infinity();
   const float frequency_tolerance_ = 0.1;
 };
 

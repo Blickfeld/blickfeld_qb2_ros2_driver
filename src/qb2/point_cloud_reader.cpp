@@ -7,13 +7,11 @@ namespace ros_interop {
 namespace qb2 {
 PointCloudReader::PointCloudReader(rclcpp::Node::SharedPtr node, const Qb2Info& qb2) : node_(node), qb2_(qb2) {}
 
-PointCloudReader::~PointCloudReader() { cancel(); }
+PointCloudReader::~PointCloudReader() { stop(); }
 
-void PointCloudReader::cancel() {
-  if (point_cloud_context_ != nullptr) {
-    point_cloud_context_->TryCancel();
-  }
-}
+void PointCloudReader::cancel() { point_cloud_context_.cancel(); }
+
+void PointCloudReader::stop() { point_cloud_context_.stop(); }
 }  // namespace qb2
 }  // namespace ros_interop
 }  // namespace blickfeld

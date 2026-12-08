@@ -7,6 +7,7 @@
 
 #include "qb2_ros2_type.h"
 #include "utility/qb2_connection_utils.h"
+#include "utility/qb2_ros2_utils.h"
 
 #include <diagnostic_updater/update_functions.hpp>
 
@@ -72,17 +73,19 @@ class DriverStatus {
   }
 
   /**
-   * @brief Set flags when disconnecting from Qb2
+   * @brief Set flags when disconnecting the point cloud from Qb2, a failure stays the state until the next attempt
    *
    */
-  void disconnect() {
+  void disconnectPointCloud() {
     runtime_status_.last_frame_success = false;
-    runtime_status_.frame_communication_state = CommunicationState::DISCONNECTED;
-    runtime_status_.scan_pattern_communication_state = CommunicationState::DISCONNECTED;
+    if (qb2::hasQb2CommunicationFailed(runtime_status_.frame_communication_state) == false) {
+      runtime_status_.frame_communication_state = CommunicationState::DISCONNECTED;
+    }
   }
 
   /**
-   * @brief Check if the last frame is too old based on target frame rate
+   * @brief Check if the last frame is too old based on target frame rate, or on a fixed timeout while the frame rate
+   * is unknown. Snapshots that are only triggered on request never get too old.
    *
    * @return true
    * @return false
@@ -99,7 +102,14 @@ class DriverStatus {
                                          .count();
 
     static constexpr float allowed_dropped_frames = 5;
-    float allowed_duration_since_last_frame_in_seconds = allowed_dropped_frames / getTargetFrameRate();
+    const float target_frame_rate = getTargetFrameRate();
+    const bool snapshots_only_on_trigger = qb2_.snapshot.mode == true && target_frame_rate <= 0;
+    if (snapshots_only_on_trigger == true) {
+      return false;
+    }
+    const double allowed_duration_since_last_frame_in_seconds =
+        target_frame_rate > 0 ? allowed_dropped_frames / target_frame_rate
+                              : std::chrono::duration<double>(base::GRPC_DEFAULT_CONNECTION_TIMEOUT).count();
     if (duration_since_last_frame > allowed_duration_since_last_frame_in_seconds) {
       return true;
     }
@@ -131,11 +141,20 @@ class DriverStatus {
       case CommunicationState::FAIL_AUTHENTICATION:
         status.summary(diagnostic_msgs::msg::DiagnosticStatus::ERROR, "Authentication failed");
         break;
+      case CommunicationState::FAIL_REFUSED:
+        status.summary(diagnostic_msgs::msg::DiagnosticStatus::ERROR, "Refused by Qb2");
+        break;
       default:
         break;
     }
+    const bool scan_pattern_watch_failed =
+        qb2::hasQb2CommunicationFailed(runtime_status_.scan_pattern_communication_state);
+    if (status.level == diagnostic_msgs::msg::DiagnosticStatus::OK && scan_pattern_watch_failed == true) {
+      status.summary(diagnostic_msgs::msg::DiagnosticStatus::WARN, "Scan pattern watch failed");
+    }
 
     status.add("device_fqdn", qb2_.hostName());
+    status.add("scan_pattern_watch", toString(runtime_status_.scan_pattern_communication_state));
 
     status.add("last_frame_success", runtime_status_.last_frame_success);
     status.add("last_frame_duration", runtime_status_.last_frame_duration);

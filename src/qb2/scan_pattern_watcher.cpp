@@ -8,11 +8,14 @@ namespace ros_interop {
 namespace qb2 {
 ScanPatternWatcher::ScanPatternWatcher(rclcpp::Node::SharedPtr node, const Qb2Info& qb2) : node_(node), qb2_(qb2) {}
 
-ScanPatternWatcher::~ScanPatternWatcher() { cancel(); }
+ScanPatternWatcher::~ScanPatternWatcher() { stop(); }
 
 std::pair<CommunicationState, std::optional<Qb2ScanPattern>> ScanPatternWatcher::watchScanPattern() {
   std::pair<CommunicationState, std::optional<Qb2ScanPattern>> watch_scan_pattern_result = tryWatchScanPattern();
-  if (hasQb2CommunicationFailed(watch_scan_pattern_result.first)) {
+  if (watch_scan_pattern_result.first == CommunicationState::FAIL_REFUSED) {
+    /// The device answered, so the connection itself is fine and is kept for the next attempt
+    closeWatch();
+  } else if (hasQb2CommunicationFailed(watch_scan_pattern_result.first)) {
     disconnect();
   }
   return watch_scan_pattern_result;
@@ -49,8 +52,18 @@ std::pair<CommunicationState, std::optional<Qb2ScanPattern>> ScanPatternWatcher:
       scan_pattern.scanlines_up = response.scan_pattern().vertical().scanlines_up();
       scan_pattern.scanlines_down = response.scan_pattern().vertical().scanlines_down();
       scan_pattern.angle_spacing = response.scan_pattern().pulse().angle_spacing();
-      scan_pattern.frame_rate = response.scan_pattern().frame_rate().maximum();
+      const auto& frame_rate = response.scan_pattern().frame_rate();
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+      /// HINT: 'maximum' is deprecated, but the only frame rate firmware without 'actual' sends
+      scan_pattern.frame_rate = frame_rate.has_actual() ? frame_rate.actual() : frame_rate.maximum();
+#pragma GCC diagnostic pop
 
+      if (watch_refused_ == true) {
+        RCLCPP_INFO_STREAM(node_->get_logger(),
+                           "Qb2: " << qb2_.hostName() << " accepted the scan pattern watch again.");
+        watch_refused_ = false;
+      }
       RCLCPP_INFO_STREAM(node_->get_logger(), "Qb2 scan pattern updated: " << qb2_.hostName() << ".");
       return std::make_pair(CommunicationState::SUCCESS_READ, scan_pattern);
     } else {
@@ -60,16 +73,18 @@ std::pair<CommunicationState, std::optional<Qb2ScanPattern>> ScanPatternWatcher:
       /// If something else went wrong the scan_pattern_watch_ object is still valid and finish should be called
       /// to get the status.
       if (scan_pattern_watch_ != nullptr) {
-        grpc::Status status = scan_pattern_watch_->Finish();
-        RCLCPP_WARN_STREAM(node_->get_logger(), "Failed to watch scan pattern from Qb2 : "
-                                                    << qb2_.hostName() << " , due to grpc status: "
-                                                    << status.error_code() << " - " << status.error_message() << "!");
-
-        if (didAuthenticationFail(status) == true) {
-          return std::make_pair(CommunicationState::FAIL_AUTHENTICATION, std::nullopt);
+        const grpc::Status status = scan_pattern_watch_->Finish();
+        const CommunicationState state = toFailureState(status);
+        if (scan_pattern_watch_context_.isStopped() == true) {
+          RCLCPP_DEBUG_STREAM(node_->get_logger(), "Stopped the scan pattern watch of Qb2: " << qb2_.hostName() << ".");
+        } else if (state == CommunicationState::FAIL_REFUSED) {
+          logRefusedWatch(status);
         } else {
-          return std::make_pair(CommunicationState::FAIL_READ, std::nullopt);
+          RCLCPP_WARN_STREAM(node_->get_logger(), "Failed to watch scan pattern from Qb2 : "
+                                                      << qb2_.hostName() << " , due to grpc status: "
+                                                      << status.error_code() << " - " << status.error_message() << "!");
         }
+        return std::make_pair(state, std::nullopt);
       } else {
         return std::make_pair(CommunicationState::FAIL_READ, std::nullopt);
       }
@@ -88,13 +103,19 @@ CommunicationState ScanPatternWatcher::openScanPatternWatch() {
     return CommunicationState::FAIL_NO_CONNECTION;
   }
 
-  /// renew stream context
-  scan_pattern_watch_context_ = std::make_unique<grpc::ClientContext>();
+  grpc::ClientContext* context = scan_pattern_watch_context_.renew();
+  if (context == nullptr) {
+    return CommunicationState::FAIL_READ;
+  }
   try {
     auto scan_pattern_stub = system::services::ScanPattern::NewStub(qb2_channel_);
-    scan_pattern_watch_ = scan_pattern_stub->Watch(scan_pattern_watch_context_.get(), google::protobuf::Empty());
+    scan_pattern_watch_ = scan_pattern_stub->Watch(context, google::protobuf::Empty());
 
-    RCLCPP_INFO_STREAM(node_->get_logger(), "Opened a scan pattern watch stream to Qb2: " << qb2_.hostName() << ".");
+    if (watch_refused_ == true) {
+      RCLCPP_DEBUG_STREAM(node_->get_logger(), "Opened a scan pattern watch stream to Qb2: " << qb2_.hostName() << ".");
+    } else {
+      RCLCPP_INFO_STREAM(node_->get_logger(), "Opened a scan pattern watch stream to Qb2: " << qb2_.hostName() << ".");
+    }
     return CommunicationState::SUCCESS_OPEN_STREAM;
 
   } catch (const std::runtime_error& exception) {
@@ -107,16 +128,33 @@ CommunicationState ScanPatternWatcher::openScanPatternWatch() {
 
 bool ScanPatternWatcher::isWatchingScanPattern() const { return scan_pattern_watch_ ? true : false; }
 
-void ScanPatternWatcher::cancel() {
-  if (scan_pattern_watch_context_ != nullptr) {
-    scan_pattern_watch_context_->TryCancel();
+void ScanPatternWatcher::cancel() { scan_pattern_watch_context_.cancel(); }
+
+void ScanPatternWatcher::stop() { scan_pattern_watch_context_.stop(); }
+
+void ScanPatternWatcher::logRefusedWatch(const grpc::Status& status) {
+  if (watch_refused_ == false) {
+    RCLCPP_WARN_STREAM(node_->get_logger(),
+                       "Qb2: " << qb2_.hostName() << " refused the scan pattern watch, due to grpc status: "
+                               << status.error_code() << " - " << status.error_message()
+                               << "! The point cloud is not affected. The driver keeps retrying the watch and logs "
+                                  "when it succeeds.");
+    watch_refused_ = true;
+  } else {
+    RCLCPP_DEBUG_STREAM(node_->get_logger(), "Qb2: " << qb2_.hostName()
+                                                     << " still refuses the scan pattern watch, due to grpc status: "
+                                                     << status.error_code() << " - " << status.error_message() << "!");
   }
+}
+
+void ScanPatternWatcher::closeWatch() {
+  scan_pattern_watch_ = nullptr;
+  scan_pattern_watch_context_.reset();
 }
 
 void ScanPatternWatcher::disconnect() {
   qb2::disconnect(qb2_channel_, qb2_, node_->get_logger());
-  scan_pattern_watch_context_ = nullptr;
-  scan_pattern_watch_ = nullptr;
+  closeWatch();
 }
 
 }  // namespace qb2

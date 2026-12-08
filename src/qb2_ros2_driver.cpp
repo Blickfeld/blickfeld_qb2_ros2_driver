@@ -1,5 +1,7 @@
 #include "qb2_ros2_driver.h"
 
+#include "utility/qb2_connection_utils.h"
+
 #include <rclcpp/exceptions.hpp>
 
 #include <string>
@@ -49,6 +51,7 @@ Qb2Driver::Qb2Driver(rclcpp::NodeOptions options)
   }
   host.serial_number = serial_number;
   host.application_key = application_key;
+  qb2::validateAuthenticationParameters(host, node_->get_logger());
 
   const bool snapshot_mode = false;
   const float snapshot_frame_rate = 0.f;
@@ -77,7 +80,7 @@ Qb2Driver::~Qb2Driver() {
 }
 
 void Qb2Driver::spinDriver() {
-  while (rclcpp::ok() == true) {
+  while (rclcpp::ok() == true && qb2_->isRunning() == true) {
     rclcpp::Time read_frame_ts = node_->now();
     std::optional<Qb2Frame> frame = qb2_->readFrame();
     stamp_status_->tick(read_frame_ts);

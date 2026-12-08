@@ -14,6 +14,12 @@ Add ticket numbers to all your change notes.
 
 ### Removed
 
+## [2.2.0] - 2026.12.08
+
+### Changed
+* Merge branch '954-ros2-driver-maintenance' into 'master'
+* [!44, blickfeld/blickfeld-qb2#954] Support ROS 2 Jazzy and Lyrical and firmware v3.x
+
 ## [2.1.0] - 2024.02.29
 
 ### Added

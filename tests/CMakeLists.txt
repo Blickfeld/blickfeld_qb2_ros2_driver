@@ -1,14 +1,8 @@
-include(FetchContent)
-FetchContent_Declare(
-  googletest
-  URL https://github.com/google/googletest/archive/609281088cfefc76f9d0ce82e1ff6c30cc3591e5.zip
-)
-FetchContent_GetProperties(googletest)
+find_package(ament_cmake_gtest REQUIRED)
 
-if(NOT googletest_POPULATED)
-  FetchContent_Populate(googletest)
-  add_subdirectory(${googletest_SOURCE_DIR} ${googletest_BINARY_DIR} EXCLUDE_FROM_ALL)
-endif()
+ament_add_gtest(qb2_lidar_ros_test qb2_lidar_ros_test.cpp TIMEOUT 120)
+target_link_libraries(qb2_lidar_ros_test qb2_lidar_ros)
 
-# List testcases here:
-add_subdirectory(dummy)
+# separate, as it shuts ROS down
+ament_add_gtest(qb2_driver_shutdown_test qb2_driver_shutdown_test.cpp TIMEOUT 120)
+target_link_libraries(qb2_driver_shutdown_test qb2_ros2_driver)

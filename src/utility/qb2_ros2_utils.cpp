@@ -1,6 +1,6 @@
 #include "utility/qb2_ros2_utils.h"
 
-#include <grpc++/client_context.h>
+#include <grpcpp/client_context.h>
 
 namespace blickfeld {
 namespace ros_interop {
@@ -93,6 +93,9 @@ std::string toString(CommunicationState state) {
     case CommunicationState::FAIL_AUTHENTICATION:
       return "FAIL_AUTHENTICATION";
       break;
+    case CommunicationState::FAIL_REFUSED:
+      return "FAIL_REFUSED";
+      break;
     case CommunicationState::DISCONNECTED:
       return "DISCONNECTED";
       break;
@@ -106,6 +109,29 @@ std::string toString(CommunicationState state) {
 bool didAuthenticationFail(const grpc::Status& status) {
   return (std::string(status.error_message()).find("Authentication failed") != std::string::npos) ||
          (std::string(status.error_message()).find("Token renewal failed") != std::string::npos);
+}
+
+CommunicationState toFailureState(const grpc::Status& status) {
+  if (didAuthenticationFail(status) == true) {
+    return CommunicationState::FAIL_AUTHENTICATION;
+  }
+  switch (status.error_code()) {
+    case grpc::StatusCode::PERMISSION_DENIED:
+    case grpc::StatusCode::UNIMPLEMENTED:
+      return CommunicationState::FAIL_REFUSED;
+    default:
+      return CommunicationState::FAIL_READ;
+  }
+}
+
+std::string applicationKeyHint(const grpc::Status& status, const Qb2Info& qb2) {
+  const bool access_denied = status.error_code() == grpc::StatusCode::PERMISSION_DENIED ||
+                             status.error_code() == grpc::StatusCode::UNAUTHENTICATED;
+  if (access_denied == false || qb2.host.connection_type != ConnectionType::FQDN ||
+      qb2.host.application_key.empty() == false) {
+    return "";
+  }
+  return " If user management is activated on the Qb2, set the 'application_key' and 'serial_number' parameters.";
 }
 
 }  // namespace ros_interop
